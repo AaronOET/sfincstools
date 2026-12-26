@@ -64,6 +64,37 @@ One tab per parameter group with every SFINCS keyword; tick a keyword to write i
 check the time settings and warn about missing input files and duplicate or unsupported keywords.
 Optionally writes a `run_<name>.bat` that starts `sfincs.exe`.
 
+### `sfmfd` — maximum flood depth of a SFINCS run
+
+Maximum flood depth of a SFINCS run, from `sfincs_map.nc`: `hmax` when SFINCS wrote it,
+otherwise `zsmax - zb` (the largest of all `timemax` frames; for subgrid models `zb` is the
+lowest subgrid level of a cell).
+
+- **Figure**: depth classes (default 0.05 / 0.3 / 0.5 / 1 / 2 / 3 m, `--classes`) or a
+  continuous scale (`--continuous`, `--vmax`) on an OpenStreetMap basemap, with a scale bar,
+  a north arrow, the colour legend, the period and the flooded area. Written as
+  PNG, PDF, JPG or SVG (`-o`). Depths below 0.3 m are transparent (`--transparent-below`;
+  `--domain` greys them instead); the statistics and raster still count every cell from
+  `--min-depth` (0.05 m) up. The basemap needs an internet connection and the model's EPSG
+  code; without them, or with `--no-basemap`, the figure is drawn on white.
+- **Region of interest**: `--roi area.shp` (or `.geojson`) extracts and shows only the cells
+  inside the polygons (cell centres), fits the map frame and its coordinate tick marks right around them and draws their outline;
+  the statistics are given per feature. `--roi-where FIELD=VALUE` picks features,
+  `--roi-name FIELD` names them, `--no-clip` draws the ROI on the whole domain instead. A
+  ROI in another coordinate system (from its `.prj`, or WGS 84 GeoJSON) is reprojected
+  with pyproj (`pip install -e ".[roi]"`).
+- **Data**: `--raster depth.tif` (GeoTIFF, also for rotated grids) or `depth.asc` (ESRI ASCII
+  grid), dry and outside cells as nodata; `--csv stats.csv` with the flooded area, maximum
+  and mean depth, volume and the area of every depth class.
+
+```bash
+sfmfd 201707_Nesat_Haitang                              # figure next to the model
+sfmfd 201707_Nesat_Haitang --roi ROI/ROI02.shp --obs    # region of interest only, with observation points
+sfmfd 201707_Nesat_Haitang --roi zones.geojson --roi-where name=east
+sfmfd 201707_Nesat_Haitang --classes 0.1,0.5,1,2 --min-depth 0.1 -o depth.png
+sfmfd 201707_Nesat_Haitang --roi ROI/ROI02.shp --raster depth.tif --csv stats.csv --no-figure
+```
+
 ## Python usage
 
 ```python
