@@ -63,7 +63,7 @@ def test_sfmfd(sf_model, tmp_path, capsys):
     far.write_text(json.dumps({"type": "Polygon", "coordinates": [[[5e5, 5e5], [5e5 + 9, 5e5], [5e5, 5e5 + 9], [5e5, 5e5]]]}))
     with pytest.raises(SystemExit, match="does not overlap"):
         sfmfd.extract(str(sf_model), roi=str(far), roi_crs="EPSG:32651")
-    sfmfd.main([str(sf_model), "--roi", str(roi), "-o", str(tmp_path / "cli.svg"), "--csv", str(tmp_path / "c.csv"), "--obs", "--no-basemap"])
+    sfmfd.main([str(sf_model), "--aoi", str(roi), "-o", str(tmp_path / "cli.svg"), "--csv", str(tmp_path / "c.csv"), "--obs", "--no-basemap"])
     out = capsys.readouterr().out
     assert "left" in out and "right" in out and (tmp_path / "cli.svg").is_file()
     tags = {}                                                               # GeoTIFF georeferencing tags
@@ -92,6 +92,12 @@ def test_sfmfd_transparent_and_frame(sf_model, tmp_path):
     roi.write_text(json.dumps({"type": "Polygon", "coordinates": [[[1003, 2004], [1031, 2004], [1031, 2037], [1003, 2004]]]}))
     r = sfmfd.extract(str(sf_model), roi=str(roi))
     assert sfmfd._view(r) == (1003, 1031, 2004, 2037)                      # frame right around the ROI
+    whole = sfmfd.extract(str(sf_model), roi=str(roi), clip=False)
+    for res, outline, n in ((r, False, 0), (r, True, 1), (whole, False, 1)):    # outline only on request, or when not clipped
+        svg = sfmfd.plot(res, tmp_path / "o.svg", basemap=False, outline=outline).read_text(encoding="utf-8")
+        assert svg.count("<polygon") == n and svg.count(">ROI<") == n
+        ax = sfmfd._draw(res, ("t", "", "", "", "d"), basemap=False, outline=outline)[1]
+        assert len(ax.lines) == n
 
 
 def test_sfmfd_basemap(sf_model, tmp_path, monkeypatch, capsys):

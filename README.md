@@ -77,10 +77,10 @@ lowest subgrid level of a cell).
   `--domain` greys them instead); the statistics and raster still count every cell from
   `--min-depth` (0.05 m) up. The basemap needs an internet connection and the model's EPSG
   code; without them, or with `--no-basemap`, the figure is drawn on white.
-- **Region of interest**: `--roi area.shp` (or `.geojson`) extracts and shows only the cells
-  inside the polygons (cell centres), fits the map frame and its coordinate tick marks right around them and draws their outline;
-  the statistics are given per feature. `--roi-where FIELD=VALUE` picks features,
-  `--roi-name FIELD` names them, `--no-clip` draws the ROI on the whole domain instead. A
+- **Region of interest**: `--aoi area.shp` (or `.geojson`) extracts and shows only the cells
+  inside the polygons (cell centres), fits the map frame and its coordinate tick marks right around them (`--outline` also draws their outline);
+  the statistics are given per feature. `--aoi-where FIELD=VALUE` picks features,
+  `--aoi-name FIELD` names them, `--no-clip` draws the ROI on the whole domain instead. A
   ROI in another coordinate system (from its `.prj`, or WGS 84 GeoJSON) is reprojected
   with pyproj (`pip install -e ".[roi]"`).
 - **Data**: `--raster depth.tif` (GeoTIFF, also for rotated grids) or `depth.asc` (ESRI ASCII
@@ -89,10 +89,47 @@ lowest subgrid level of a cell).
 
 ```bash
 sfmfd 201707_Nesat_Haitang                              # figure next to the model
-sfmfd 201707_Nesat_Haitang --roi ROI/ROI02.shp --obs    # region of interest only, with observation points
-sfmfd 201707_Nesat_Haitang --roi zones.geojson --roi-where name=east
+sfmfd 201707_Nesat_Haitang --aoi ROI/ROI02.shp --obs    # region of interest only, with observation points
+sfmfd 201707_Nesat_Haitang --aoi zones.geojson --aoi-where name=east
 sfmfd 201707_Nesat_Haitang --classes 0.1,0.5,1,2 --min-depth 0.1 -o depth.png
-sfmfd 201707_Nesat_Haitang --roi ROI/ROI02.shp --raster depth.tif --csv stats.csv --no-figure
+sfmfd 201707_Nesat_Haitang --aoi ROI/ROI02.shp --raster depth.tif --csv stats.csv --no-figure
+```
+
+### `sfmsh` — view the computational mesh in the browser
+
+```bash
+sfmsh [MODEL] [-o FILE.html] [--no-open]
+```
+
+- `MODEL` – model folder or its `.inp` file (default: the current folder, or the only model one folder down)
+- `-o`, `--out` – output file (default: `sfincs_mesh.html` in the model folder)
+- `--no-open` – write the page without opening the browser
+
+Writes one self-contained HTML page that works offline: pan, zoom and click cells to inspect them,
+colour them by mask, bed level, roughness or infiltration, and show the boundary points, discharge points,
+cross-sections, weirs, thin dams and observation points. Reads the input files only, so the model does
+not need to have been run. Supports regular grids with binary input and quadtree grids, rotated or not.
+
+### `sfani` — animate the flooding of a SFINCS run
+
+```bash
+sfani [MODEL] [--aoi FILE] [-o FILE.gif|FILE.mp4]
+```
+
+- `MODEL` – model folder or its `sfincs_map.nc` (default: current folder)
+- `--aoi` – show only this area of interest: polygons in a `.shp` or `.geojson` file. The map is cropped to it and cells outside are left out; `--aoi-where FIELD=VALUE` picks features, `--aoi-crs` sets the coordinate system of the file, `--outline` draws its outline
+- `-o`, `--out` – `.gif`, or `.mp4` (needs `ffmpeg` on the PATH); default `<model>_flood[_aoi].gif` in the model folder
+- `--start`, `--end`, `--every N` – part of the run, every Nth output time
+- `--fps` – frames per second (default 10)
+- `--min-depth` – shallower water is transparent and not counted as flooded (default 0.3 m)
+
+Shows the depth at every map output time (`h` when SFINCS wrote it, otherwise `zs - zb`; for subgrid models
+`zb` is the lowest subgrid level of a cell), with the time and the flooded area of the frame. The colours, basemap
+and the options `--classes`, `--continuous`, `--vmax`, `--obs`, `--no-basemap`, `--title`, `--dpi` and `--width` work as in `sfmfd`.
+
+```bash
+sfani 201707_Nesat_Haitang --aoi ROI/ROI02.shp
+sfani 201707_Nesat_Haitang -o flood.mp4 --start "2017-07-29 12:00" --end "2017-07-31 00:00" --fps 8
 ```
 
 ## Python usage

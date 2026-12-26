@@ -11,9 +11,9 @@ with a scale bar, a north arrow, a colour legend and the flooded area. Depths be
 (``--transparent-below``) are left transparent; the statistics and the raster still use
 every cell from ``--min-depth`` up. The basemap needs contextily, an internet connection
 and the EPSG code of the model; without them the figure is drawn on white.
-With ``--roi`` a region of interest (polygons in a shapefile or GeoJSON file) is
+With ``--aoi`` a region of interest (polygons in a shapefile or GeoJSON file) is
 extracted: cells outside it are left out, the map frame with the coordinate tick marks is
-fitted tightly around it and its outline is drawn; the statistics are given for every ROI feature. ``--no-clip`` draws the ROI on the
+fitted tightly around it (``--outline`` also draws its outline); the statistics are given for every ROI feature. ``--no-clip`` draws the ROI on the
 whole domain instead.
 
 The depth can also be written as a GeoTIFF (.tif) or ESRI ASCII grid (.asc) raster and
@@ -26,14 +26,14 @@ Usage
 -----
     sfmfd  model                               # model folder (or its sfincs_map.nc)
     sfmfd  model -o maxdepth.png
-    sfmfd  model --roi area.shp                # extract and show only the region of interest
-    sfmfd  model --roi areas.geojson --roi-where name=Downtown
-    sfmfd  model --roi area.shp --no-clip      # whole domain, ROI outline drawn
+    sfmfd  model --aoi area.shp                # extract and show only the region of interest
+    sfmfd  model --aoi areas.geojson --aoi-where name=Downtown
+    sfmfd  model --aoi area.shp --no-clip      # whole domain, ROI outline drawn
     sfmfd  model --classes 0.1,0.5,1,2 --min-depth 0.1
     sfmfd  model --continuous --vmax 3
     sfmfd  model --transparent-below 0.1       # show depths from 0.1 m up
     sfmfd  model --no-basemap --domain         # offline: grey model domain, no OpenStreetMap
-    sfmfd  model --roi area.shp --raster depth.tif --csv stats.csv
+    sfmfd  model --aoi area.shp --raster depth.tif --csv stats.csv
 """
 from __future__ import annotations
 
@@ -333,7 +333,7 @@ def align_roi(roi: dict, gi: dict, roi_crs: str | None = None) -> list[str]:
         pts = [p for f in roi["features"] for r in f["rings"] for p in r]
     if not _overlap(_bbox(pts), mb):
         sys.exit(f"{roi['name']} does not overlap the model domain (model x {g(mb[0])}..{g(mb[1])}, y {g(mb[2])}..{g(mb[3])}); "
-                 "check its coordinate system (--roi-crs)")
+                 "check its coordinate system (--aoi-crs)")
     return notes
 
 
@@ -341,7 +341,7 @@ def select_features(roi: dict, where: str | None, name_field: str | None) -> lis
     feats = roi["features"]
     if where:
         if "=" not in where:
-            sys.exit("--roi-where needs FIELD=VALUE")
+            sys.exit(f"cannot select features with '{where}': give FIELD=VALUE")
         fld, val = (s.strip() for s in where.split("=", 1))
         out = []
         for f in feats:
@@ -443,7 +443,11 @@ def extract(model: str, roi: str | None = None, where: str | None = None, min_de
             clip: bool = True, roi_crs: str | None = None, name_field: str | None = None) -> dict:
     """Maximum flood depth of a SFINCS run, optionally limited to a region of interest."""
     mp, inp = find_map(model)
-    d = read_max_depth(mp, inp)
+    return _assemble(mp, inp, read_max_depth(mp, inp), roi, where, min_depth, classes, clip, roi_crs, name_field)
+
+
+def _assemble(mp, inp, d, roi=None, where=None, min_depth=0.05, classes=None, clip=True, roi_crs=None, name_field=None) -> dict:
+    """Statistics, ROI and crop window of a depth grid ``d`` as given by read_max_depth()."""
     gi = d["gi"]
     depth = d["depth"]
     notes = []
@@ -744,22 +748,35 @@ def _footer(res):
 
 
 def plot(res, out, title=None, dpi=200, continuous=False, vmax=None, show_domain=False, obs=False, width=10.0,
-         basemap=True, transparent_below=TRANSPARENT_BELOW) -> Path:
+         basemap=True, transparent_below=TRANSPARENT_BELOW, outline=False) -> Path:
     """Write the figure; .svg is written without matplotlib. Depths below ``transparent_below`` (m) are not
-    coloured (``show_domain`` greys them); ``basemap`` draws OpenStreetMap underneath."""
+    coloured (``show_domain`` greys them); ``basemap`` draws OpenStreetMap underneath;
+    ``outline`` draws the ROI polygons (always drawn when the ROI is not clipped)."""
     out = Path(out)
     if out.suffix.lower() == ".svg":
-        out.write_text(_svg(res, title, continuous, vmax, show_domain, obs, basemap, transparent_below), encoding="utf-8")
+        out.write_text(_svg(res, title, continuous, vmax, show_domain, obs, basemap, transparent_below, outline), encoding="utf-8")
         return out
-    try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        import numpy as np
-        from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap, ListedColormap
-        from matplotlib.patches import Rectangle
-    except ImportError:
+    if not importlib.util.find_spec("matplotlib"):
         sys.exit(f"{out.suffix} figures need matplotlib (pip install matplotlib); write an .svg figure instead")
+    fig = _draw(res, (*_title(res, title), *_footer(res), "maximum flood depth (m)"), continuous, vmax, show_domain, obs, width,
+                basemap, transparent_below, outline)[0]
+    fig.savefig(out, dpi=dpi, facecolor="white")
+    import matplotlib.pyplot as plt
+    plt.close(fig)
+    return out
+
+
+def _draw(res, texts, continuous=False, vmax=None, show_domain=False, obs=False, width=10.0, basemap=True,
+          transparent_below=TRANSPARENT_BELOW, outline=False):
+    """matplotlib figure of the depth grid: (figure, map axes, depth image, subtitle text).
+    ``texts``: title, subtitle, two footer lines and the label of the colour bar."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from matplotlib.colors import BoundaryNorm, LinearSegmentedColormap, ListedColormap
+    from matplotlib.patches import Rectangle
+    name, sub, f1, f2, depth_label = texts
     gi, (m0, m1, n0, n1) = res["gi"], res["window"]
     rows_all = _window_rows(res, wet_only=False)
     A = np.array([[np.nan if v is None else v for v in r] for r in rows_all], dtype=float)
@@ -804,7 +821,7 @@ def plot(res, out, title=None, dpi=200, continuous=False, vmax=None, show_domain
             ax.imshow(dry, extent=ext, origin="upper", interpolation="nearest", cmap=ListedColormap([DRY]))
         im = ax.imshow(wet, extent=ext, origin="upper", interpolation="nearest", **kw)
     for f in res["features"]:
-        for ring in f["rings"]:
+        for ring in f["rings"] if outline or not res["clip"] else ():
             xs, ys = [p[0] for p in ring], [p[1] for p in ring]
             if ring[0] != ring[-1]:
                 xs.append(ring[0][0])
@@ -849,19 +866,14 @@ def plot(res, out, title=None, dpi=200, continuous=False, vmax=None, show_domain
         cb.set_ticks(edges)
         cb.set_ticklabels([g(e) for e in edges])
     cb.ax.tick_params(labelsize=8)
-    cb.set_label("maximum flood depth (m)", fontsize=8.5)
+    cb.set_label(depth_label, fontsize=8.5)
     if edges[0] > 0:
         cax.text(0.5, -0.06, f"< {g(edges[0])} m:\n{'grey' if show_domain else 'transparent'}", transform=cax.transAxes, ha="center", va="top", fontsize=7, color="#555")
-    name, sub = _title(res, title)
     fig.text(0.08, 1 - 0.14 / H, name, fontsize=13, fontweight="bold", va="top")
-    if sub:
-        fig.text(0.08, 1 - 0.45 / H, sub, fontsize=9, color="#444", va="top")
-    f1, f2 = _footer(res)
+    subtitle = fig.text(0.08, 1 - 0.45 / H, sub, fontsize=9, color="#444", va="top")
     fig.text(0.08, 0.36 / H, f1, fontsize=8, color="#333", va="bottom")
     fig.text(0.08, 0.12 / H, f2, fontsize=7, color="#666", va="bottom")
-    fig.savefig(out, dpi=dpi, facecolor="white")
-    plt.close(fig)
-    return out
+    return fig, ax, im, subtitle
 
 
 def _label_point(f):
@@ -896,7 +908,7 @@ def _svg_tiles(tiles, X, Y) -> str:
             f'height="{Y(y0) - Y(y1):.2f}" preserveAspectRatio="none"/>')
 
 
-def _svg(res, title, continuous, vmax, show_domain, obs, basemap, transparent_below) -> str:
+def _svg(res, title, continuous, vmax, show_domain, obs, basemap, transparent_below, outline) -> str:
     from html import escape as esc
     gi, (m0, m1, n0, n1) = res["gi"], res["window"]
     view = _view(res)
@@ -954,7 +966,7 @@ def _svg(res, title, continuous, vmax, show_domain, obs, basemap, transparent_be
     if res["clip"]:   # the ROI outline touches the frame: do not cut it
         o.append("</g><g>")
     for f in res["features"]:
-        for ring in f["rings"]:
+        for ring in f["rings"] if outline or not res["clip"] else ():
             o.append(f'<polygon points="{" ".join(f"{X(x):.1f},{Y(y):.1f}" for x, y in ring)}" fill="none" stroke="{ROI_COLOUR}" stroke-width="1.4"/>')
         if len(res["features"]) > 1:
             cx, cy = _label_point(f)
@@ -1011,7 +1023,7 @@ def _svg(res, title, continuous, vmax, show_domain, obs, basemap, transparent_be
     if md > 0:
         fill, word = (DRY, "grey") if show_domain else ("none", "transparent")
         o.append(f'<rect x="{lx}" y="{yy}" width="16" height="14" fill="{fill}" stroke="#ccc"/><text x="{lx + 22}" y="{yy + 11}">&lt; {g(md)} ({word})</text>')
-    if res["features"]:
+    if res["features"] and (outline or not res["clip"]):
         yy += 22
         o.append(f'<line x1="{lx}" x2="{lx + 16}" y1="{yy + 7}" y2="{yy + 7}" stroke="{ROI_COLOUR}" stroke-width="1.6"/><text x="{lx + 22}" y="{yy + 11}">ROI</text>')
     name, sub = _title(res, title)
@@ -1066,11 +1078,12 @@ def main(argv=None, prog=None):
     ap.add_argument("model", help="SFINCS model folder (with sfincs_map.nc) or the sfincs_map.nc file")
     ap.add_argument("-o", "--out", metavar="FIG", help="figure file: .png / .pdf / .jpg (matplotlib) or .svg "
                     "(default: <model>_maxdepth[_roi].png in the model folder, .svg without matplotlib)")
-    ap.add_argument("--roi", metavar="FILE", help="region of interest (polygons, .shp or .geojson): extract and show only this region")
-    ap.add_argument("--roi-where", metavar="FIELD=VALUE", help="use only the ROI features whose attribute FIELD equals VALUE")
-    ap.add_argument("--roi-name", metavar="FIELD", help="attribute that names the ROI features (default: name / id)")
-    ap.add_argument("--roi-crs", metavar="CRS", help="coordinate system of the ROI file, e.g. EPSG:4326 (default: from .prj / GeoJSON)")
-    ap.add_argument("--no-clip", action="store_true", help="with --roi: show the whole domain with the ROI outline instead of clipping")
+    ap.add_argument("--aoi", metavar="FILE", help="region of interest (polygons, .shp or .geojson): extract and show only this region")
+    ap.add_argument("--aoi-where", metavar="FIELD=VALUE", help="use only the ROI features whose attribute FIELD equals VALUE")
+    ap.add_argument("--aoi-name", metavar="FIELD", help="attribute that names the ROI features (default: name / id)")
+    ap.add_argument("--aoi-crs", metavar="CRS", help="coordinate system of the ROI file, e.g. EPSG:4326 (default: from .prj / GeoJSON)")
+    ap.add_argument("--no-clip", action="store_true", help="with --aoi: show the whole domain with the ROI outline instead of clipping")
+    ap.add_argument("--outline", action="store_true", help="with --aoi: draw the outline of the region (always drawn with --no-clip)")
     ap.add_argument("--min-depth", type=float, default=0.05, metavar="M", help="statistics and raster: cells shallower than this are dry (default 0.05 m)")
     ap.add_argument("--classes", metavar="LIST", help=f"depth class edges in m (default {','.join(g(c) for c in DEFAULT_CLASSES)})")
     ap.add_argument("--continuous", action="store_true", help="continuous colour scale instead of classes")
@@ -1095,7 +1108,7 @@ def main(argv=None, prog=None):
             classes = [float(x) for x in a.classes.replace(";", ",").split(",") if x.strip()]
         except ValueError:
             ap.error("--classes must be numbers separated by commas")
-    res = extract(a.model, a.roi, a.roi_where, a.min_depth, classes, clip=not a.no_clip, roi_crs=a.roi_crs, name_field=a.roi_name)
+    res = extract(a.model, a.aoi, a.aoi_where, a.min_depth, classes, clip=not a.no_clip, roi_crs=a.aoi_crs, name_field=a.aoi_name)
     show(res)
     if not a.no_figure:
         if a.out:
@@ -1104,7 +1117,7 @@ def main(argv=None, prog=None):
             ext = ".png" if importlib.util.find_spec("matplotlib") else ".svg"
             out = Path(res["folder"]) / f"{res['name']}_maxdepth{'_roi' if res['clip'] else ''}{ext}"
         plot(res, out, a.title, a.dpi, a.continuous, a.vmax, a.domain, a.obs, a.width, not a.no_basemap,
-             a.transparent_below)
+             a.transparent_below, a.outline)
         print(f"Figure written to {out.resolve()}")
         if a.open:
             import webbrowser

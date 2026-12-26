@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Added **sfani**: animation of the flooding of a SFINCS run (GIF, or MP4 with ffmpeg) from the map output in `sfincs_map.nc`, in the style of `sfmfd` (depth classes on OpenStreetMap, depths below 0.3 m transparent), with the time and flooded area of every frame. `--aoi` shows only an area of interest from a shapefile or GeoJSON (`--outline` draws its outline); `--start` / `--end` / `--every` pick the frames. Python API: `main(argv)`, `read_flood()`, `animate()`.
+- Added **sfmsh** (from `prototype/sfincs_mesh_viewer.py`): interactive viewer of the computational mesh as one self-contained HTML page that works offline. Regular grids (binary input) and quadtree grids, rotated or not; cells coloured by mask, subgrid bed levels, bed level, roughness or infiltration, with boundary points, discharge points, cross-sections, weirs, thin dams and observation points. Unlike the prototype, it looks for a model in the current folder (not the folder of the script), uses the `.inp` file it is given, and stops when several models are found instead of taking the first. Python API: `main(argv)`, `read_model()`, `write_html()`.
+- **sfmfd**: the outline of the region of interest is no longer drawn by default; `--outline` draws it (`--no-clip` always does).
+- **sfmfd**: `--roi`, `--roi-where`, `--roi-name` and `--roi-crs` are renamed to `--aoi`, `--aoi-where`, `--aoi-name` and `--aoi-crs`, as in `sfani`; the old names are no longer accepted. The default figure name (`<model>_maxdepth_roi.png`) and the Python API are unchanged.
+
 ## 0.3.0
 
 - Added **sfmfd** (moved from the `modelvue` package): maximum flood depth of a SFINCS run (`hmax` or `zsmax - zb`) as a figure with depth classes on an OpenStreetMap basemap (`--no-basemap`), depths below 0.3 m transparent (`--transparent-below`, `--domain` for grey), coordinate tick marks right outside the region of interest, scale bar, north arrow and flooded area (PNG / PDF / JPG / SVG), a GeoTIFF / ESRI ASCII grid raster and CSV statistics. `--roi` extracts and shows only a region of interest from a shapefile or GeoJSON (`--roi-where` to pick features, statistics per feature, reprojection with pyproj, `--no-clip` for an outline on the whole domain). New dependency: `contextily`; optional: `pyproj` (extra `roi`). Python API: `main(argv)`, `extract()`, `plot()`, `write_raster()`, `write_csv()`, `show()`.
