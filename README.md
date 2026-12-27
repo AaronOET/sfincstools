@@ -113,12 +113,13 @@ not need to have been run. Supports regular grids with binary input and quadtree
 ### `sfani` — animate the flooding of a SFINCS run
 
 ```bash
-sfani [MODEL] [--aoi FILE] [-o FILE.gif|FILE.mp4]
+sfani [MODEL] [--bathy FILE.tif] [--aoi FILE] [-o FILE.gif|FILE.mp4]
 ```
 
 - `MODEL` – model folder or its `sfincs_map.nc` (default: current folder)
 - `--aoi` – show only this area of interest: polygons in a `.shp` or `.geojson` file. The map is cropped to it and cells outside are left out; `--aoi-where FIELD=VALUE` picks features, `--aoi-crs` sets the coordinate system of the file, `--outline` draws its outline
-- `-o`, `--out` – `.gif`, or `.mp4` (needs `ffmpeg` on the PATH); default `<model>_flood[_aoi].gif` in the model folder
+- `--bathy` – bathymetry / elevation raster (GeoTIFF, in the coordinates and datum of the model): show the depth on its pixels, the subgrid resolution, instead of one depth per cell
+- `-o`, `--out` – `.gif`, or `.mp4` (needs `ffmpeg` on the PATH); default `<model>_flood[_subgrid][_aoi].gif` in the model folder
 - `--start`, `--end`, `--every N` – part of the run, every Nth output time
 - `--fps` – frames per second (default 10)
 - `--min-depth` – shallower water is transparent and not counted as flooded (default 0.3 m)
@@ -127,8 +128,14 @@ Shows the depth at every map output time (`h` when SFINCS wrote it, otherwise `z
 `zb` is the lowest subgrid level of a cell), with the time and the flooded area of the frame. The colours, basemap
 and the options `--classes`, `--continuous`, `--vmax`, `--obs`, `--no-basemap`, `--title`, `--dpi` and `--width` work as in `sfmfd`.
 
+With `--bathy` the depth is the water level of the cell minus the raster, `zs - bathymetry`, for every pixel. Use the raster
+the subgrid tables were made from, with the same burned-in channels: `sfani` prints how many cells have another
+bed level in the model, and how many flooded cells have no flooded pixel. The resolution of the frames is raised up to 200 dpi;
+for a large domain, use `--aoi` or the `--dpi` it suggests to see every pixel (an `.mp4` is then much smaller than a `.gif`).
+
 ```bash
 sfani 201707_Nesat_Haitang --aoi ROI/ROI02.shp
+sfani 201707_Nesat_Haitang --bathy 201707_Nesat_Haitang/HJv3.tif --aoi ROI/ROI02.shp
 sfani 201707_Nesat_Haitang -o flood.mp4 --start "2017-07-29 12:00" --end "2017-07-31 00:00" --fps 8
 ```
 

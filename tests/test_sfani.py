@@ -98,3 +98,59 @@ def test_gif(model, aoi, capsys):
 def test_mp4(model, tmp_path):
     sfani.main([str(model), "--no-basemap", "--dpi", "51", "-o", str(tmp_path / "a.mp4")])
     assert (tmp_path / "a.mp4").read_bytes()[4:8] == b"ftyp"
+
+
+def write_bathy(path, x0=1000.0, y1=2040.0, epsg=32651, nx=30, ny=20):
+    """2 m pixels: 0 m, but 0.8 m in the northern 6 m of every row of cells and no data in the two western columns of pixels."""
+    rasterio = pytest.importorskip("rasterio")
+    z = np.zeros((ny, nx), "f4")
+    z[np.arange(ny) % 5 < 3] = 0.8                                          # row 0 is the northern one
+    z[:, :2] = -999
+    with rasterio.open(path, "w", driver="GTiff", width=nx, height=ny, count=1, dtype="float32", nodata=-999, crs=f"EPSG:{epsg}",
+                       transform=rasterio.transform.from_origin(x0, y1, 2, 2)) as ds:
+        ds.write(z, 1)
+    return path
+
+
+def test_bathy(model, aoi, tmp_path, capsys):
+    f = write_bathy(tmp_path / "dem.tif")
+    r = sfani.read_flood(model, bathy=f)
+    assert r["bathy"]["rx"] == r["bathy"]["ry"] == 5 and r["gi"]["dx"] == 2 and r["aoi_mask"].shape == (20, 28)      # cropped to the data
+    last = list(sfani._depths(r["map"], r["source"], r["indices"], r["window"], r["bathy"]))[-1]
+    assert last[0, 3] == pytest.approx(1.0) and last[4, 3] == pytest.approx(0.2)       # row 0 is the southern one
+    assert last[1, 17] == pytest.approx(1.0) and last[1, 18] == pytest.approx(0.1)     # flooded: the cells of 4 columns
+    assert r["stats"]["flooded_area_km2"] * 1e6 == pytest.approx(18 * 8 * 4)            # 18 columns x 8 rows of 2 x 2 m
+    assert not r["notes"]
+    r = sfani.read_flood(model, aoi=str(aoi), where="name=west", bathy=f)
+    assert r["bathy"]["cells"] == (0, 2, 0, 3) and r["stats"]["flooded_area_km2"] * 1e6 == pytest.approx(8 * 8 * 4)
+    sfani.main([str(model), "--bathy", str(f), "--no-basemap", "--dpi", "50"])
+    assert (model / "event01_flood_subgrid.gif").is_file() and "5 x 5 pixels of 2 m" in capsys.readouterr().out
+
+
+def test_bathy_rotated(tmp_path):
+    """Pixels are sampled at their place on the map: a west-east slope of the raster turns with the grid."""
+    rasterio = pytest.importorskip("rasterio")
+    f = tmp_path / "slope.tif"
+    with rasterio.open(f, "w", driver="GTiff", width=200, height=200, count=1, dtype="float32",
+                       transform=rasterio.transform.from_origin(900, 2150, 1, 1)) as ds:
+        ds.write(np.tile(np.arange(200, dtype="f4") + 900.5, (200, 1)), 1)
+    r = sfani.read_flood(make_model(tmp_path / "m", 30), bathy=f)
+    b, gi = r["bathy"], r["bathy"]["gi"]
+    for n, m in ((0, 0), (39, 0), (0, 59), (17, 23)):
+        assert b["z"][n, m] == pytest.approx(sfani.world(gi, m + 0.5, n + 0.5)[0], abs=0.51)
+
+
+def test_bathy_differs(model, tmp_path):
+    """A raster that is not the bed of the model is reported; other coordinates are refused."""
+    rasterio = pytest.importorskip("rasterio")
+    f = write_bathy(tmp_path / "dem.tif")
+    with rasterio.open(f, "r+") as ds:
+        z = ds.read(1)
+        z[:, 5:10] = 3.0                                                    # the second column of cells is above the water
+        ds.write(z, 1)
+    notes = " ".join(sfani.read_flood(model, bathy=f)["notes"])
+    assert "4 of 23 cells differs" in notes and "model lower in 4" in notes and "4 cells flooded in the model" in notes
+    with pytest.raises(SystemExit, match="EPSG:3826"):
+        sfani.read_flood(model, bathy=write_bathy(tmp_path / "tw.tif", epsg=3826))
+    with pytest.raises(SystemExit, match="does not overlap"):
+        sfani.read_flood(model, bathy=write_bathy(tmp_path / "far.tif", x0=9000.0))

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0
+
+- **sfani**: `--bathy FILE` shows the flooding at the resolution of a bathymetry raster (subgrid resolution): the depth of every raster pixel is the water level of its cell minus the raster (`zs - bathymetry`), and the flooded area is counted in pixels. Notes report where the raster differs from the bed level of the model (`zb`), and flooded cells without a flooded pixel. The default file name becomes `<model>_flood_subgrid[_aoi].gif` and the default `--dpi` is raised up to 200 to show the pixels. Python API: `read_flood(bathy=...)`, `read_bathy()`.
+- **sfani**: with matplotlib versions that also draw animated images in the background, every frame showed the largest flood extent; fixed.
+
 ## 0.4.1
 
 - **sfmsh** is renamed to **sfincsmsh** (command, module and `python -m sfincstools.sfincsmsh`); the old name is no longer available.
