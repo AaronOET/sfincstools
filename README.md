@@ -83,6 +83,10 @@ lowest subgrid level of a cell).
   `--aoi-name FIELD` names them, `--no-clip` draws the ROI on the whole domain instead. A
   ROI in another coordinate system (from its `.prj`, or WGS 84 GeoJSON) is reprojected
   with pyproj (`pip install -e ".[roi]"`).
+- **Subgrid resolution**: `--bathy dem.tif` shows the depth on the pixels of a bathymetry raster
+  (`zsmax - bathymetry`, model coordinates and datum) instead of one depth per cell; the statistics,
+  `--raster` and `--csv` are then those of the pixels. Use the raster the subgrid tables were made from;
+  notes tell where it differs from the bed level of the model. Needs `zsmax` in `sfincs_map.nc`.
 - **Data**: `--raster depth.tif` (GeoTIFF, also for rotated grids) or `depth.asc` (ESRI ASCII
   grid), dry and outside cells as nodata; `--csv stats.csv` with the flooded area, maximum
   and mean depth, volume and the area of every depth class.
@@ -90,6 +94,7 @@ lowest subgrid level of a cell).
 ```bash
 sfmfd 201707_Nesat_Haitang                              # figure next to the model
 sfmfd 201707_Nesat_Haitang --aoi ROI/ROI02.shp --obs    # region of interest only, with observation points
+sfmfd 201707_Nesat_Haitang --bathy 201707_Nesat_Haitang/HJv3.tif --aoi ROI/ROI02.shp
 sfmfd 201707_Nesat_Haitang --aoi zones.geojson --aoi-where name=east
 sfmfd 201707_Nesat_Haitang --classes 0.1,0.5,1,2 --min-depth 0.1 -o depth.png
 sfmfd 201707_Nesat_Haitang --aoi ROI/ROI02.shp --raster depth.tif --csv stats.csv --no-figure
@@ -107,7 +112,8 @@ sfincsmsh [MODEL] [-o FILE.html] [--no-open]
 
 Writes one self-contained HTML page that works offline: pan, zoom and click cells to inspect them,
 colour them by mask, bed level, roughness or infiltration, and show the boundary points, discharge points,
-cross-sections, weirs, thin dams and observation points. Reads the input files only, so the model does
+cross-sections, weirs, thin dams and observation points. Weirs and thin dams are drawn as the line of the file (dashed)
+and as the cell faces that SFINCS puts them on (thick); point at a weir for its crest level and coefficient. Reads the input files only, so the model does
 not need to have been run. Supports regular grids with binary input and quadtree grids, rotated or not.
 
 ### `sfani` — animate the flooding of a SFINCS run

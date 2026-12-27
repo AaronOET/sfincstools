@@ -6,6 +6,10 @@ it, otherwise the maximum water level minus the bed level (``zsmax - zb``, the l
 all ``timemax`` frames). For subgrid models ``zb`` is the lowest subgrid level of a cell,
 so the depth is the depth at the lowest point of the cell.
 
+With ``--bathy`` the depth is ``zsmax`` minus a bathymetry raster, for every raster pixel (the
+subgrid resolution); the figure, the statistics and the raster are then those of the pixels.
+Give the raster the subgrid tables were made from; notes tell where it differs from ``zb``.
+
 The figure shows the depth in classes (or a continuous scale) on an OpenStreetMap basemap,
 with a scale bar, a north arrow, a colour legend and the flooded area. Depths below 0.3 m
 (``--transparent-below``) are left transparent; the statistics and the raster still use
@@ -34,6 +38,7 @@ Usage
     sfmfd  model --transparent-below 0.1       # show depths from 0.1 m up
     sfmfd  model --no-basemap --domain         # offline: grey model domain, no OpenStreetMap
     sfmfd  model --aoi area.shp --raster depth.tif --csv stats.csv
+    sfmfd  model --bathy dem_5m.tif --aoi area.shp      # depth on the pixels of the bathymetry
 """
 from __future__ import annotations
 
@@ -192,6 +197,45 @@ def read_max_depth(map_path: Path, inp: Path | None) -> dict:
         tstart, tstop = times
     return {"gi": gi, "depth": depth, "source": source, "frames": nfr, "subgrid": bool(params.get("sbgfile")),
             "period": (tstart, tstop), "params": params}
+
+
+def read_max_depth_bathy(map_path: Path, inp: Path | None, bathy, aoi=None, where=None, aoi_crs=None, min_depth=0.05) -> dict:
+    """As read_max_depth(), for the pixels of the raster ``bathy``: zsmax of the cell minus the raster. The grid is
+    limited to the active cells, or to ``aoi``. ``bathy`` and ``notes`` are added to the result."""
+    import numpy as np
+    from .sfani import _bathy_notes, _cells, _clean, read_bathy      # sfani imports this module
+    params = parse_inp(read_text(inp)) if inp else {}
+    try:
+        nc = NcFile(map_path)
+    except ValueError as e:
+        sys.exit(str(e))
+    try:
+        gi = _grid_from_nc(nc, params)
+        if not ("zsmax" in nc.vars and "zb" in nc.vars):
+            sys.exit(f"--bathy needs zsmax and zb in {map_path.name} (set storetzsmax / dtmaxout in sfincs.inp)")
+        shape = (-1, gi["nmax"], gi["mmax"])
+        frames = _clean(nc, "zsmax", nc.ds["zsmax"][:]).reshape(shape)
+        level = np.fmax.reduce(frames, axis=0)
+        zb = _clean(nc, "zb", nc.ds["zb"][:]).reshape(shape)[0]
+        times = nc_times(nc)
+    finally:
+        nc.close()
+    sub = read_bathy(bathy, gi, _cells(gi, np.isfinite(zb), aoi, where, aoi_crs))
+    m0, m1, n0, n1 = sub["cells"]
+    level, zb = level[n0:n1 + 1, m0:m1 + 1], zb[n0:n1 + 1, m0:m1 + 1]
+
+    def pixels(a):
+        return a.repeat(sub["ry"], 0).repeat(sub["rx"], 1)
+    depth = pixels(level) - sub["z"]
+    notes = _bathy_notes(sub, zb, level - zb, depth, min_depth, "zsmax")
+    active = pixels(np.isfinite(zb)) & np.isfinite(sub["z"])
+    depth = np.where(active, np.nan_to_num(depth, nan=0.0), np.nan)
+    tstart, tstop = parse_time(params.get("tstart")), parse_time(params.get("tstop"))
+    if not (tstart and tstop) and times:
+        tstart, tstop = times[0], times[-1]
+    return {"gi": sub["gi"], "depth": [None if v != v else v for v in depth.ravel().tolist()], "source": f"zsmax - {sub['file']}",
+            "frames": len(frames), "subgrid": bool(params.get("sbgfile")), "period": (tstart, tstop), "params": params,
+            "bathy": sub, "notes": notes}
 
 
 # --------------------------------------------------------------------------- #
@@ -440,10 +484,18 @@ def class_labels(edges, unit="m"):
 
 
 def extract(model: str, roi: str | None = None, where: str | None = None, min_depth: float = 0.05, classes=None,
-            clip: bool = True, roi_crs: str | None = None, name_field: str | None = None) -> dict:
-    """Maximum flood depth of a SFINCS run, optionally limited to a region of interest."""
+            clip: bool = True, roi_crs: str | None = None, name_field: str | None = None, bathy=None) -> dict:
+    """Maximum flood depth of a SFINCS run, optionally limited to a region of interest. With a raster ``bathy`` the
+    depth, the grid and the statistics are those of the raster pixels."""
     mp, inp = find_map(model)
-    return _assemble(mp, inp, read_max_depth(mp, inp), roi, where, min_depth, classes, clip, roi_crs, name_field)
+    if bathy:
+        d = read_max_depth_bathy(mp, inp, bathy, *((roi, where, roi_crs) if clip else (None, None, None)), min_depth)
+    else:
+        d = read_max_depth(mp, inp)
+    res = _assemble(mp, inp, d, roi, where, min_depth, classes, clip, roi_crs, name_field)
+    res["bathy"] = d.get("bathy")
+    res["notes"] += d.get("notes", [])
+    return res
 
 
 def _assemble(mp, inp, d, roi=None, where=None, min_depth=0.05, classes=None, clip=True, roi_crs=None, name_field=None) -> dict:
@@ -737,12 +789,19 @@ def _title(res, title):
     return name, " | ".join(sub)
 
 
+def _source_note(res):
+    """What the depth is measured from, when that is not one bed level per cell."""
+    if res.get("bathy"):
+        return f" ({g(res['gi']['dx'])} m pixels)"
+    return " (zb: lowest subgrid level of the cell)" if res["subgrid"] and res["source"] != "hmax" else ""
+
+
 def _footer(res):
     s = res["stats"]
     parts = [f"flooded area (depth >= {g(res['min_depth'])} m): {g(s['flooded_area_km2'], 4)} km²"
              f" of {g(s['active_area_km2'], 4)} km² ({s['flooded_pct']:.1f}%)",
              f"max {g(s['max_depth'], 3)} m, mean {g(s['mean_depth'], 3)} m" if s["max_depth"] is not None else "no flooded cells"]
-    src = f"depth = {res['source']}" + (" (zb: lowest subgrid level of the cell)" if res["subgrid"] and res["source"] != "hmax" else "")
+    src = f"depth = {res['source']}" + _source_note(res)
     crs = f"EPSG:{res['gi']['epsg']}" if res["gi"].get("epsg") else ""
     return " | ".join(parts), " | ".join(x for x in (src, crs, Path(res["map"]).name) if x)
 
@@ -1044,9 +1103,9 @@ def show(res):
     gi, s = res["gi"], res["stats"]
     print(f"\nSFINCS maximum flood depth: {res['name']}")
     print(f"  map file       : {res['map']}")
-    print(f"  grid           : {gi['mmax']} x {gi['nmax']} cells of {g(gi['dx'])} x {g(gi['dy'])}"
+    print(f"  grid           : {gi['mmax']} x {gi['nmax']} {'pixels' if res.get('bathy') else 'cells'} of {g(gi['dx'])} x {g(gi['dy'])}"
           + (f", rotation {g(gi['rotation'])} deg" if gi["rotation"] else "") + (f", EPSG:{gi['epsg']}" if gi.get("epsg") else ""))
-    print(f"  depth          : {res['source']}" + (" (subgrid: zb is the lowest level of a cell)" if res["subgrid"] and res["source"] != "hmax" else ""))
+    print(f"  depth          : {res['source']}" + _source_note(res))
     t0, t1 = res["period"]
     if t0 and t1:
         print(f"  period         : {t0:%Y-%m-%d %H:%M} to {t1:%Y-%m-%d %H:%M}")
@@ -1077,7 +1136,9 @@ def main(argv=None, prog=None):
     ap = argparse.ArgumentParser(prog=prog, description="Maximum flood depth of a SFINCS run: figure with scale bar, raster and statistics.")
     ap.add_argument("model", help="SFINCS model folder (with sfincs_map.nc) or the sfincs_map.nc file")
     ap.add_argument("-o", "--out", metavar="FIG", help="figure file: .png / .pdf / .jpg (matplotlib) or .svg "
-                    "(default: <model>_maxdepth[_roi].png in the model folder, .svg without matplotlib)")
+                    "(default: <model>_maxdepth[_subgrid][_roi].png in the model folder, .svg without matplotlib)")
+    ap.add_argument("--bathy", metavar="FILE", help="bathymetry / elevation raster (GeoTIFF or other GDAL format, model coordinates and "
+                    "datum): depth on its pixels (zsmax - bathymetry), the subgrid resolution, instead of one depth per cell")
     ap.add_argument("--aoi", metavar="FILE", help="region of interest (polygons, .shp or .geojson): extract and show only this region")
     ap.add_argument("--aoi-where", metavar="FIELD=VALUE", help="use only the ROI features whose attribute FIELD equals VALUE")
     ap.add_argument("--aoi-name", metavar="FIELD", help="attribute that names the ROI features (default: name / id)")
@@ -1108,14 +1169,15 @@ def main(argv=None, prog=None):
             classes = [float(x) for x in a.classes.replace(";", ",").split(",") if x.strip()]
         except ValueError:
             ap.error("--classes must be numbers separated by commas")
-    res = extract(a.model, a.aoi, a.aoi_where, a.min_depth, classes, clip=not a.no_clip, roi_crs=a.aoi_crs, name_field=a.aoi_name)
+    res = extract(a.model, a.aoi, a.aoi_where, a.min_depth, classes, clip=not a.no_clip, roi_crs=a.aoi_crs, name_field=a.aoi_name,
+                  bathy=a.bathy)
     show(res)
     if not a.no_figure:
         if a.out:
             out = Path(a.out)
         else:
             ext = ".png" if importlib.util.find_spec("matplotlib") else ".svg"
-            out = Path(res["folder"]) / f"{res['name']}_maxdepth{'_roi' if res['clip'] else ''}{ext}"
+            out = Path(res["folder"]) / f"{res['name']}_maxdepth{'_subgrid' if a.bathy else ''}{'_roi' if res['clip'] else ''}{ext}"
         plot(res, out, a.title, a.dpi, a.continuous, a.vmax, a.domain, a.obs, a.width, not a.no_basemap,
              a.transparent_below, a.outline)
         print(f"Figure written to {out.resolve()}")

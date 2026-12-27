@@ -74,6 +74,34 @@ def test_sfmfd(sf_model, tmp_path, capsys):
     assert {256, 257, 33550, 33922, 34735, 42113} <= set(tags) and tags[256][2] == 2 and tags[257][2] == 4
 
 
+def test_sfmfd_bathy(sf_model, tmp_path, capsys):
+    """2 m pixels at 0.5 m, but at 5 m (dry) in the southern row of pixels of every cell; water level 2 m in columns 0 - 2."""
+    rasterio = pytest.importorskip("rasterio")
+    import numpy as np
+    from sfincstools import sfmfd
+    z = np.full((20, 30), 0.5, "f4")
+    z[4::5] = 5.0
+    dem = tmp_path / "dem.tif"
+    with rasterio.open(dem, "w", driver="GTiff", width=30, height=20, count=1, dtype="float32", crs="EPSG:32651",
+                       transform=rasterio.transform.from_origin(1000, 2040, 2, 2)) as ds:
+        ds.write(z, 1)
+    roi = tmp_path / "roi.geojson"
+    roi.write_text(json.dumps({"type": "Polygon", "coordinates": [[[1000, 2000], [1010, 2000], [1010, 2040], [1000, 2040], [1000, 2000]]]}))
+    r = sfmfd.extract(str(sf_model), roi=str(roi), bathy=dem)
+    s = r["stats"]
+    assert r["gi"]["dx"] == 2 and r["source"] == "zsmax - dem.tif" and s["active_cells"] == 5 * 20
+    assert s["flooded_cells"] == 5 * 16 and s["max_depth"] == pytest.approx(1.5) and s["volume_m3"] == pytest.approx(80 * 1.5 * 4)
+    whole = sfmfd.extract(str(sf_model), roi=str(roi), clip=False, bathy=dem)
+    assert whole["gi"]["mmax"] == 30 and whole["stats"]["flooded_cells"] == 80
+    assert sfmfd.extract(str(sf_model), bathy=dem)["stats"]["active_cells"] == 23 * 25       # not in the inactive corner
+    assert any("not the bed of the model" in n for n in r["notes"])
+    tif = tmp_path / "depth.tif"
+    sfmfd.main([str(sf_model), "--bathy", str(dem), "--aoi", str(roi), "--no-basemap", "--dpi", "50", "--raster", str(tif)])
+    assert (sf_model / "event01_maxdepth_subgrid_roi.png").is_file() and "pixels of 2 x 2" in capsys.readouterr().out
+    with rasterio.open(tif) as ds:
+        assert ds.res == (2, 2) and ds.bounds[:2] == (1000, 2000) and ds.read(1)[0, 0] == pytest.approx(1.5)
+
+
 def test_sfmfd_png(sf_model, tmp_path):
     pytest.importorskip("matplotlib")
     from sfincstools import sfmfd

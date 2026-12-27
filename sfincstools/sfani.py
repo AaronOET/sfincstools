@@ -80,10 +80,12 @@ def read_bathy(path, gi, cells) -> dict:
     if not path.is_file():
         sys.exit(f"bathymetry file not found: {path}")
     try:
+        # before rasterio, which on Windows lets every folder of the PATH supply DLLs: an unrelated libexpat.dll breaks its import
+        import xml.parsers.expat  # noqa: F401
         import rasterio
         from rasterio.windows import Window
-    except ImportError:
-        sys.exit("--bathy needs rasterio (pip install rasterio)")
+    except ImportError as e:
+        sys.exit(f"--bathy needs rasterio (pip install rasterio): {e}")
     m0, m1, n0, n1 = cells
     try:
         ds = rasterio.open(path)
@@ -134,7 +136,7 @@ def _over_cells(a, bathy, f):
     return f.reduce(f.reduce(a.reshape(a.shape[0] // ry, ry, a.shape[1] // rx, rx), axis=3), axis=1)
 
 
-def _bathy_notes(bathy, zb, cell_peak, peak, min_depth):
+def _bathy_notes(bathy, zb, cell_peak, peak, min_depth, level="zs"):
     """What the map does not show as SFINCS computed it: raster and model bed level differ."""
     notes, name = [], bathy["file"]
     if bathy["sampled"]:
@@ -153,7 +155,7 @@ def _bathy_notes(bathy, zb, cell_peak, peak, min_depth):
                          f"cells differs more than {g(BED_TOLERANCE)} m (model lower in {lower}, higher in {higher})")
     lost = int(((cell_peak >= min_depth) & ~(_over_cells(peak, bathy, np.fmax) >= min_depth)).sum())
     if lost:
-        notes.append(f"{lost} cells flooded in the model (zs - zb >= {g(min_depth)} m) have no flooded pixel on {name}")
+        notes.append(f"{lost} cells flooded in the model ({level} - zb >= {g(min_depth)} m) have no flooded pixel on {name}")
     return notes
 
 

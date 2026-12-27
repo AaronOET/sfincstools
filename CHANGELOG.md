@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.2
+
+- **sfincsmsh**: weirs and thin dams are also drawn on the cell faces that SFINCS puts them on (same rules as `sfincs_structures.f90`: faces between two cell centres crossed by the line, highest weir where they overlap, no weir where the crest is not above the bed of the face). Pointing at a face shows its crest level and discharge coefficient; a structure too short to see at the current zoom gets a diamond. The command prints the number of faces and the crest of every weir, and tells when one has no effect. "Structures on cell faces" switches them off.
+
+## 0.5.1
+
+- **sfmfd**: `--bathy FILE` gives the maximum flood depth at the resolution of a bathymetry raster (subgrid resolution): the depth of every raster pixel is the maximum water level of its cell minus the raster (`zsmax - bathymetry`). The figure, the statistics, `--raster` and `--csv` are then those of the pixels. Notes report where the raster differs from the bed level of the model, as in `sfani`. The default file name becomes `<model>_maxdepth_subgrid[_roi].png`. Python API: `extract(bathy=...)`.
+- **sfani**, **sfmfd**: `--bathy` stopped with "needs rasterio" on Windows when another program on the PATH has its own `libexpat.dll`; fixed. The message now gives the reason.
+
 ## 0.5.0
 
 - **sfani**: `--bathy FILE` shows the flooding at the resolution of a bathymetry raster (subgrid resolution): the depth of every raster pixel is the water level of its cell minus the raster (`zs - bathymetry`), and the flooded area is counted in pixels. Notes report where the raster differs from the bed level of the model (`zb`), and flooded cells without a flooded pixel. The default file name becomes `<model>_flood_subgrid[_aoi].gif` and the default `--dpi` is raised up to 200 to show the pixels. Python API: `read_flood(bathy=...)`, `read_bathy()`.
