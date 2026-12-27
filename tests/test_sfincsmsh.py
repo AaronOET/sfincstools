@@ -6,7 +6,7 @@ import netCDF4
 import numpy as np
 import pytest
 
-from sfincstools import sfmsh
+from sfincstools import sfincsmsh
 
 
 def unpack(text, dtype):
@@ -30,7 +30,7 @@ def model(tmp_path):
 
 
 def test_regular(model):
-    d = sfmsh.read_model(model)
+    d = sfincsmsh.read_model(model)
     assert d["name"] == "event01" and d["grid"]["cells"] == 4 and d["grid"]["uv"] == 4
     level, n, m, msk = d["cells"]
     assert n.tolist() == [0, 1, 0, 1] and m.tolist() == [0, 0, 1, 1] and msk.tolist() == [1, 2, 1, 1] and not level.any()
@@ -41,9 +41,9 @@ def test_regular(model):
 
 
 def test_main(model, monkeypatch, capsys):
-    monkeypatch.setattr(sfmsh.webbrowser, "open", lambda url: pytest.fail("browser opened"))
+    monkeypatch.setattr(sfincsmsh.webbrowser, "open", lambda url: pytest.fail("browser opened"))
     monkeypatch.chdir(model.parent)                                     # the only model one folder down
-    sfmsh.main(["--no-open"])
+    sfincsmsh.main(["--no-open"])
     assert "4 active cells" in capsys.readouterr().out
     page = (model / "sfincs_mesh.html").read_text(encoding="utf-8")
     assert page.count("</script>") == 2                                 # names cannot end the script
@@ -56,25 +56,25 @@ def test_main(model, monkeypatch, capsys):
 def test_find_inp(model, tmp_path, monkeypatch):
     other = model / "other.inp"
     other.write_text("mmax = 1\n")
-    assert sfmsh.find_inp(other) == other.resolve() and sfmsh.find_inp(model).name == "sfincs.inp"
+    assert sfincsmsh.find_inp(other) == other.resolve() and sfincsmsh.find_inp(model).name == "sfincs.inp"
     with pytest.raises(SystemExit, match="no nmax, dx, dy"):
-        sfmsh.read_model(other)
+        sfincsmsh.read_model(other)
     (tmp_path / "event02").mkdir()
     (tmp_path / "event02" / "sfincs.inp").write_text("")
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit, match="event01, event02"):
-        sfmsh.find_inp()
+        sfincsmsh.find_inp()
     with pytest.raises(SystemExit, match="Not found"):
-        sfmsh.find_inp(tmp_path / "none")
+        sfincsmsh.find_inp(tmp_path / "none")
 
 
 def test_bad_mask(model):
     np.zeros(5, "i1").tofile(model / "sfincs.msk")
     with pytest.raises(SystemExit, match="no active cells"):
-        sfmsh.read_model(model)
+        sfincsmsh.read_model(model)
     np.ones(3, "i1").tofile(model / "sfincs.msk")
     with pytest.raises(SystemExit, match="do not match"):
-        sfmsh.read_model(model)
+        sfincsmsh.read_model(model)
 
 
 def write_quadtree(folder):
@@ -92,6 +92,6 @@ def write_quadtree(folder):
 
 
 def test_quadtree(tmp_path):
-    d = sfmsh.read_model(write_quadtree(tmp_path / "qt"))
+    d = sfincsmsh.read_model(write_quadtree(tmp_path / "qt"))
     assert d["grid"]["levels"] == 2 and d["grid"]["rot"] == 30 and d["grid"]["uv"] == 6
     assert d["cells"][0].tolist() == [0, 1, 1, 1, 1] and d["cells"][2].tolist() == [0, 2, 2, 3, 3]

@@ -1,7 +1,7 @@
 """
 Interactive viewer of the computational mesh of a SFINCS model (pan, zoom, inspect cells).
 
-  sfmsh [MODEL] [-o FILE.html] [--no-open]
+  sfincsmsh [MODEL] [-o FILE.html] [--no-open]
 
   MODEL       model folder or its .inp file (default: the current folder, or the
               only folder below it with a sfincs.inp)

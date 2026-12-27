@@ -95,10 +95,10 @@ sfmfd 201707_Nesat_Haitang --classes 0.1,0.5,1,2 --min-depth 0.1 -o depth.png
 sfmfd 201707_Nesat_Haitang --aoi ROI/ROI02.shp --raster depth.tif --csv stats.csv --no-figure
 ```
 
-### `sfmsh` — view the computational mesh in the browser
+### `sfincsmsh` — view the computational mesh in the browser
 
 ```bash
-sfmsh [MODEL] [-o FILE.html] [--no-open]
+sfincsmsh [MODEL] [-o FILE.html] [--no-open]
 ```
 
 - `MODEL` – model folder or its `.inp` file (default: the current folder, or the only model one folder down)

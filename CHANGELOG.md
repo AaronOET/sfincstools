@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- **sfmsh** is renamed to **sfincsmsh** (command, module and `python -m sfincstools.sfincsmsh`); the old name is no longer available.
+
 ## 0.4.0
 
 - Added **sfani**: animation of the flooding of a SFINCS run (GIF, or MP4 with ffmpeg) from the map output in `sfincs_map.nc`, in the style of `sfmfd` (depth classes on OpenStreetMap, depths below 0.3 m transparent), with the time and flooded area of every frame. `--aoi` shows only an area of interest from a shapefile or GeoJSON (`--outline` draws its outline); `--start` / `--end` / `--every` pick the frames. Python API: `main(argv)`, `read_flood()`, `animate()`.
