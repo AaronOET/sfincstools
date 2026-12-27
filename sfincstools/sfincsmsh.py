@@ -1,10 +1,11 @@
 """
 Interactive viewer of the computational mesh of a SFINCS model (pan, zoom, inspect cells).
 
-  sfincsmsh [MODEL] [-o FILE.html] [--no-open]
+  sfincsmsh [MODEL] [--bathy FILE.tif] [-o FILE.html] [--no-open]
 
   MODEL       model folder or its .inp file (default: the current folder, or the
               only folder below it with a sfincs.inp)
+  --bathy     bathymetry / elevation raster to draw under the mesh, at its own resolution
   -o          output file (default: sfincs_mesh.html in the model folder)
   --no-open   do not open the browser
 
@@ -18,13 +19,16 @@ puts them on, with the crest level and discharge coefficient of every weir face.
 Supports regular grids with binary input (indexfile, mskfile) and quadtree grids
 (qtrfile, NetCDF), rotated or not.
 """
-import argparse, base64, gzip, json, os, shlex, sys, webbrowser
+import argparse, base64, gzip, json, math, os, shlex, sys, webbrowser
 from pathlib import Path
 
 import numpy as np
 
 os.environ.setdefault('HDF5_USE_FILE_LOCKING', 'FALSE')
 import netCDF4  # noqa: E402 - after the HDF5 setting
+
+
+MAX_PIXELS = 12_000_000      # --bathy: a larger raster is averaged to fewer pixels (size of the page, memory of the browser)
 
 
 def find_inp(path=None):
@@ -214,11 +218,58 @@ def read_model(path):
     return dict(name=folder.name, grid=grid, cells=cells, fields=fields, layers=layers)
 
 
+def read_bathy(path, grid):
+    """The part of a raster around the model grid, for ``model['bathy']``: levels as whole steps above ``low`` (65535 = no
+    data), first row first, and ``t``: x = t0 col + t1 row + t2, y = t3 col + t4 row + t5, relative to x0, y0 of the grid."""
+    path = Path(path).expanduser().resolve()
+    if not path.is_file(): sys.exit(f'bathymetry file not found: {path}')
+    try:
+        # before rasterio, see sfani.read_bathy()
+        import xml.parsers.expat  # noqa: F401
+        import rasterio
+        from rasterio.enums import Resampling
+        from rasterio.windows import Window
+    except ImportError as e:
+        sys.exit(f'--bathy needs rasterio (pip install rasterio): {e}')
+    try: ds = rasterio.open(path)
+    except rasterio.errors.RasterioIOError as e: sys.exit(f'cannot read the bathymetry {path.name}: {e}')
+    with ds:
+        crs = ds.crs.to_epsg() if ds.crs else None
+        if crs and str(grid.get('epsg') or crs) != str(crs):
+            sys.exit(f"{path.name} is in EPSG:{crs}, the model in EPSG:{grid['epsg']}; reproject the bathymetry first")
+        co, si = math.cos(math.radians(grid['rot'])), math.sin(math.radians(grid['rot']))
+        W, H = grid['mmax'] * grid['dx'], grid['nmax'] * grid['dy']
+        pad, inv = .02 * max(W, H), ~ds.transform
+        px = []
+        for u, v in ((-pad, -pad), (W + pad, -pad), (W + pad, H + pad), (-pad, H + pad)):
+            x, y = grid['x0'] + u * co - v * si, grid['y0'] + u * si + v * co
+            px.append((inv.a * x + inv.b * y + inv.c, inv.d * x + inv.e * y + inv.f))
+        c0, r0 = (max(0, math.floor(min(p[k] for p in px))) for k in (0, 1))
+        c1, r1 = (min(n, math.ceil(max(p[k] for p in px))) for k, n in ((0, ds.width), (1, ds.height)))
+        if c0 >= c1 or r0 >= r1: sys.exit(f'{path.name} does not overlap the model grid; check its coordinate system')
+        shrink = max(1., math.sqrt((c1 - c0) * (r1 - r0) / MAX_PIXELS))
+        w, h = max(1, int((c1 - c0) / shrink)), max(1, int((r1 - r0) / shrink))
+        a = ds.read(1, window=Window(c0, r0, c1 - c0, r1 - r0), out_shape=(h, w), masked=True,
+                    resampling=Resampling.average if shrink > 1 else Resampling.nearest)
+        t, scale, offset = ds.transform, ds.scales[0], ds.offsets[0]
+    z = a.astype('f8').filled(np.nan) * scale + offset
+    ok = np.isfinite(z)
+    if not ok.any(): sys.exit(f'{path.name} has no data inside the model grid')
+    low, high, fx, fy = float(z[ok].min()), float(z[ok].max()), (c1 - c0) / w, (r1 - r0) / h
+    step = max(.01, (high - low) / 65000)
+    v = np.full(z.shape, 65535, 'u2'); v[ok] = np.round((z[ok] - low) / step)
+    return dict(file=path.name, w=w, h=h, low=low, step=step, data=v, res=math.hypot(t.a * fx, t.d * fx), sampled=shrink > 1,
+                t=[t.a * fx, t.b * fy, t.a * c0 + t.b * r0 + t.c - grid['x0'], t.d * fx, t.e * fy, t.d * c0 + t.e * r0 + t.f - grid['y0']])
+
+
 def write_html(model, out):
-    """Write the viewer page of read_model() to ``out``."""
+    """Write the viewer page of read_model() to ``out``; a ``bathy`` of read_bathy() in the model is drawn under the mesh."""
     out = Path(out)
     pack = lambda a: base64.b64encode(gzip.compress(a.tobytes(), 9)).decode()
     data = dict(model, cells=[pack(a) for a in model['cells']], fields=[dict(f, data=pack(f['data'])) for f in model['fields']])
+    if model.get('bathy'):                            # differences along the rows compress better than the levels
+        v = model['bathy']['data']
+        data['bathy'] = dict(model['bathy'], data=pack(np.diff(v, axis=1, prepend=np.zeros((len(v), 1), 'u2')).astype('<u2')))
     js = json.dumps(data, ensure_ascii=False).replace('</', '<\\/')
     out.write_text(PAGE.replace('/*DATA*/null', js, 1), encoding='utf-8')
     return out
@@ -267,6 +318,13 @@ table{border-collapse:collapse;width:100%;font-size:13px} td{padding:2px 0;verti
   <div class="row"><input id="lo" type="number" step="any" aria-label="Lowest colour value"><span class="muted" id="unit" style="text-align:center"></span><input id="hi" type="number" step="any" aria-label="Highest colour value"></div>
   <div class="row"><button id="rview" type="button">Fit to view</button><button id="rfull" type="button">Whole model</button></div>
   <div class="muted">These buttons span the middle 96% of values.</div></div>
+ <label class="muted" id="oprow">Opacity of the cells<input id="op" type="range" min="0" max="100" value="100" style="width:100%"></label>
+ <div id="bathy"><h2>Bathymetry</h2>
+  <label class="chk"><input type="checkbox" id="bon" checked><span id="bname" style="overflow-wrap:anywhere"></span></label>
+  <label class="chk"><input type="checkbox" id="bshade" checked>Relief shading</label>
+  <canvas id="bramp" width="256" height="1" style="width:100%;height:12px;border-radius:3px;display:block;margin-top:8px"></canvas>
+  <div class="row"><input id="blo" type="number" step="any" aria-label="Lowest bathymetry colour value"><span class="muted" style="text-align:center">m</span><input id="bhi" type="number" step="any" aria-label="Highest bathymetry colour value"></div>
+  <div class="row"><button id="bview" type="button">Fit to view</button><button id="bfull" type="button">Whole model</button></div></div>
  <h2>Selected cell</h2><div id="sel"></div>
  <h2>Layers</h2>
  <label class="chk"><input type="checkbox" id="mesh" checked>Mesh lines</label>
@@ -297,6 +355,9 @@ for(let k=0;k<K;k++){const L=LV[lev[k]];L.I[cn[k]*L.M+cm[k]]=k+1;L.n++}
 const at=(L,i,j)=>i>=0&&j>=0&&i<L.M&&j<L.N?L.I[j*L.M+i]:0, FF=LV[LV.length-1], cover=new Uint8Array(FF.M*FF.N);
 for(let k=0;k<K;k++){const q=FF.f/LV[lev[k]].f;for(let b=0;b<q;b++)cover.fill(1,(cn[k]*q+b)*FF.M+cm[k]*q,(cn[k]*q+b)*FF.M+cm[k]*q+q)}
 for(const f of D.fields)f.a=new Float32Array(await unpack(f.data));
+/* bathymetry: B.v = levels in steps above B.low, 65535 = no data; B.img = its picture, one image pixel per raster pixel */
+const B=D.bathy||null;let blo=0,bhi=1;
+if(B){const q=new Uint16Array(await unpack(B.data));for(let r=0,k=0;r<B.h;r++)for(let c=0,a=0;c<B.w;c++,k++)q[k]=a=a+q[k]&65535;B.v=q;B.img=document.createElement('canvas');B.img.width=B.w;B.img.height=B.h}
 const act=(i,j)=>i>=0&&j>=0&&i<FF.M&&j<FF.N&&cover[j*FF.M+i]>0, dark=()=>document.documentElement.dataset.theme==='dark';
 const css=v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 
@@ -316,8 +377,21 @@ function goCell(i,j,px=40){[cx,cy]=c2w(i,j);s=px/Math.min(dx,dy);draw()}
 let F=null,lo=0,hi=1,LUT=[];
 function lut(){const st=(dark()?[...BLUE].reverse():BLUE).map(rgb);LUT=Array.from({length:256},(_,k)=>{const t=k/255*(st.length-1),a=Math.min(t|0,st.length-2);return st[a].map((v,q)=>Math.round(v+(st[a+1][q]-v)*(t-a)))});
  const r=$('ramp').getContext('2d'),d=r.createImageData(256,1);LUT.forEach((c,k)=>d.data.set([...c,255],k*4));r.putImageData(d,0,0)}
-function colour(k){if(!F)return rgb((MASK[mask[k]]||MASK[1])[dark()?2:1]);const v=F.a[k];if(v!==v)return null;return LUT[Math.max(0,Math.min(255,Math.round((v-lo)/((hi-lo)||1)*255)))]}
+function colour(k){if($('field').value==='-2')return null;if(!F)return rgb((MASK[mask[k]]||MASK[1])[dark()?2:1]);const v=F.a[k];if(v!==v)return null;return LUT[Math.max(0,Math.min(255,Math.round((v-lo)/((hi-lo)||1)*255)))]}
 function paint(){const D=LV.map(L=>L.g.createImageData(L.M,L.N));for(let k=0;k<K;k++){const c=colour(k);if(c){const L=LV[lev[k]],p=(cn[k]*L.M+cm[k])*4,d=D[lev[k]].data;d[p]=c[0];d[p+1]=c[1];d[p+2]=c[2];d[p+3]=255}}LV.forEach((L,l)=>L.g.putImageData(D[l],0,0));draw()}
+/* bathymetry: green - yellow - brown - white, apart from the blue of the cells; light from the north-west */
+const LAND=['#1f5f5b','#3f8f6b','#8dbb74','#dfd68f','#c79a5b','#8f6040','#f4efe9'].map(rgb),BLUT=Array.from({length:256},(_,k)=>{const t=k/255*(LAND.length-1),a=Math.min(t|0,LAND.length-2);return LAND[a].map((v,q)=>v+(LAND[a+1][q]-v)*(t-a))});
+function bpaint(){const c=B.img.getContext('2d'),I=c.createImageData(B.w,B.h),d=I.data,v=B.v,w=B.w,h=B.h,sh=$('bshade').checked,m=B.step/(2*B.res)*(G.geo?1/111000:1)*4,f=255/((bhi-blo)||1);
+ for(let r=0,k=0;r<h;r++)for(let x=0;x<w;x++,k++){const z=v[k];if(z===65535)continue;const q=BLUT[Math.max(0,Math.min(255,Math.round((B.low+z*B.step-blo)*f)))];let l=1;
+  if(sh){const n=(i,ok)=>ok&&v[i]!==65535?v[i]:z,p=(n(k+1,x<w-1)-n(k-1,x>0))*m,s=(n(k+w,r<h-1)-n(k-w,r>0))*m;l=Math.max(.45,Math.min(1.25,1+.45*(p+s)/Math.sqrt(1+p*p+s*s)))}
+  const p=k*4;d[p]=q[0]*l;d[p+1]=q[1]*l;d[p+2]=q[2]*l;d[p+3]=255}
+ c.putImageData(I,0,0);draw()}
+/* raster pixel at a place of the model (relative to x0, y0) */
+function bat(x,y){const t=B.t,e=t[0]*t[4]-t[1]*t[3],X=x-t[2],Y=y-t[5],c=Math.floor((X*t[4]-Y*t[1])/e),r=Math.floor((Y*t[0]-X*t[3])/e);const v=c>=0&&r>=0&&c<B.w&&r<B.h?B.v[r*B.w+c]:65535;return v===65535?NaN:B.low+v*B.step}
+/* colour range: the middle 96% of the levels under the active cells, or of what is in view */
+function brange(view){const v=[];if(view)for(let Y=0;Y<H;Y+=3)for(let X=0;X<W;X+=3){const z=bat(...s2w(X,Y));if(z===z)v.push(z)}
+ if(!view){const e=Math.max(1,K/2e5|0);for(let k=0;k<K;k+=e){const z=bat(...mid(k));if(z===z)v.push(z)}if(!v.length)for(let k=0;k<B.v.length;k+=97)if(B.v[k]!==65535)v.push(B.low+B.v[k]*B.step)}
+ if(!v.length)return;const t=Float32Array.from(v).sort();blo=+t[Math.floor((t.length-1)*.02)].toFixed(2);bhi=+t[Math.ceil((t.length-1)*.98)].toFixed(2);if(bhi<=blo)bhi=+(blo+.01).toFixed(2);$('blo').value=blo;$('bhi').value=bhi;bpaint()}
 const mid=k=>{const f=LV[lev[k]].f;return c2w((cm[k]+.5)/f,(cn[k]+.5)/f)};
 function vis(L){const c=[[0,0],[W,0],[0,H],[W,H]].map(p=>w2c(...s2w(...p))),x=c.map(p=>p[0]),y=c.map(p=>p[1]),f=L.f,k=(v,m)=>Math.max(0,Math.min(m,v));
  return[k(Math.floor(Math.min(...x)*f),L.M),k(Math.floor(Math.min(...y)*f),L.N),k(Math.ceil(Math.max(...x)*f),L.M),k(Math.ceil(Math.max(...y)*f),L.N)]}
@@ -334,7 +408,10 @@ const fmt=(v,d=3)=>v!==v?'no data':v.toLocaleString('en-US',{maximumFractionDigi
 function render(){raf=0;const px=cellpx(),screen=()=>g.setTransform(dpr,0,0,dpr,0,0),[ox,oy]=w2s(0,0);
  const cells=L=>{const q=dpr*s/L.f;g.setTransform(dx*co*q,-dx*si*q,-dy*si*q,-dy*co*q,dpr*ox,dpr*oy)};
  screen();g.clearRect(0,0,W,H);let lines=true;
+ if(B&&$('bon').checked){const q=dpr*s,t=B.t;g.setTransform(q*t[0],-q*t[3],q*t[1],-q*t[4],dpr*(W/2+(t[2]-cx)*s),dpr*(H/2-(t[5]-cy)*s));g.imageSmoothingEnabled=Math.abs(t[0])*q<1&&Math.abs(t[1])*q<1;g.drawImage(B.img,0,0);screen()}
+ g.globalAlpha=$('op').value/100;
  for(const L of LV){cells(L);g.imageSmoothingEnabled=px/L.f*dpr<1;g.drawImage(L.img,0,0)}
+ g.globalAlpha=1;
  for(const L of LV){const p=px/L.f;if(!L.n)continue;if(p<4){lines=false;continue}if(!$('mesh').checked)continue;const[a,b,c,d]=vis(L);cells(L);g.beginPath();
   for(let i=a;i<=c;i++)for(let j=b,q=-1;j<=d;j++){const e=j<d&&(at(L,i-1,j)||at(L,i,j));if(e&&q<0)q=j;if(!e&&q>=0){g.moveTo(i,q);g.lineTo(i,j);q=-1}}
   for(let j=b;j<=d;j++)for(let i=a,q=-1;i<=c;i++){const e=i<c&&(at(L,i,j-1)||at(L,i,j));if(e&&q<0)q=i;if(!e&&q>=0){g.moveTo(q,j);g.lineTo(i,j);q=-1}}
@@ -378,9 +455,10 @@ function table(el,r){el.replaceChildren(...r.map(q=>{const t=document.createElem
 function select(c){sel=c;const e=$('sel');e.replaceChildren();if(c){const t=document.createElement('table');table(t,rows(...c));e.append(t)}else{e.className='muted';e.textContent='Click a cell to see its values here.'}e.className=c?'':'muted';draw()}
 function near(X,Y){let best=null,bd=10;for(const L of D.layers)if(on[L.key])for(const it of L.items){const p=it.xy.map(q=>w2s(q[0]-G.x0,q[1]-G.y0));for(let k=0;k<Math.max(1,p.length-1);k++){const a=p[k],b=p[k+1]||a,vx=b[0]-a[0],vy=b[1]-a[1],t=Math.max(0,Math.min(1,((X-a[0])*vx+(Y-a[1])*vy)/(vx*vx+vy*vy||1))),d=Math.hypot(X-a[0]-t*vx,Y-a[1]-t*vy);if(d<bd){bd=d;best=[L.label+': '+it.name,about(it)]}}
  if(it.faces&&$('faces').checked&&cellpx()>=3)for(const f of it.faces){const[a,b]=[f,f.slice(2)].map(q=>w2s(q[0]-G.x0,q[1]-G.y0)),vx=b[0]-a[0],vy=b[1]-a[1],t=Math.max(0,Math.min(1,((X-a[0])*vx+(Y-a[1])*vy)/(vx*vx+vy*vy||1))),d=Math.hypot(X-a[0]-t*vx,Y-a[1]-t*vy);if(d<bd){bd=d;best=[L.label+': '+it.name+' (cell face)',weir([f.slice(4)])]}}}return best}
-function tip(X,Y){const T=$('tip'),c=cellAt(X,Y),o=near(X,Y);if(!o&&(!c||num(c)<0)){T.style.display='none';return}
+function tip(X,Y){const T=$('tip'),c=cellAt(X,Y),o=near(X,Y),z=B&&$('bon').checked?bat(...s2w(X,Y)):NaN;if(!o&&(!c||num(c)<0)&&z!==z){T.style.display='none';return}
  T.replaceChildren();if(o){const b=document.createElement('b');b.textContent=o[0];T.append(b);if(o[1]){const v=document.createElement('div');v.textContent=o[1];T.append(v)}}
- if(c){const k=num(c),v=document.createElement('div');v.textContent='m, n: '+(c[0]+1)+', '+(c[1]+1)+(LV.length>1?' (level '+(c[2]+1)+')':'');T.append(v);if(k>=0){const u=document.createElement('div');u.textContent=F?F.label+': '+fmt(F.a[k])+(F.a[k]===F.a[k]?' '+F.unit:''):(MASK[mask[k]]||['Mask '+mask[k]])[0];T.append(u)}}
+ if(z===z){const u=document.createElement('div');u.textContent='Bathymetry: '+fmt(z,2)+' m';T.append(u)}
+ if(c){const k=num(c),v=document.createElement('div');v.textContent='m, n: '+(c[0]+1)+', '+(c[1]+1)+(LV.length>1?' (level '+(c[2]+1)+')':'');T.append(v);if(k>=0){const u=document.createElement('div');u.textContent=F?F.label+': '+fmt(F.a[k])+(F.a[k]===F.a[k]?' '+F.unit:''):(MASK[mask[k]]||['Mask '+mask[k]])[0];T.append(u)}else if(z===z)v.textContent+=', inactive'}
  T.style.display='block';T.style.left=Math.max(4,X+16+T.offsetWidth>W?X-T.offsetWidth-12:X+16)+'px';T.style.top=Math.max(4,Y+16+T.offsetHeight>H?Y-T.offsetHeight-12:Y+16)+'px'}
 
 /* mouse, touch, keyboard */
@@ -398,10 +476,15 @@ $('zi').onclick=()=>zoom(1.6);$('zo').onclick=()=>zoom(1/1.6);$('zf').onclick=fi
 
 /* panel */
 document.title='SFINCS mesh · '+D.name;$('title').textContent=document.title;$('sub').textContent=LV.length>1?`quadtree, cells of ${LV.map(L=>dx/L.f).join(', ')} ${U}`:`${M} × ${N} cells of ${dx} × ${dy} ${U}`;
+if(B)$('field').append(new Option('No fill: show the bathymetry','-2'));
 $('field').append(new Option('Mask','-1'),...D.fields.map((f,k)=>new Option(f.label,k)));
 const cnt={};mask.forEach(v=>{cnt[v]=(cnt[v]||0)+1});
-function setField(){F=D.fields[+$('field').value]||null;$('scale').hidden=!F;$('maskkey').hidden=!!F;if(F){$('unit').textContent=F.unit;range(false)}else{$('maskkey').replaceChildren(...Object.keys(cnt).map(k=>{const r=document.createElement('div'),i=document.createElement('span'),m=MASK[k]||['Mask '+k,...MASK[1].slice(1)];r.className='chk';r.style.cssText='display:flex;gap:8px;align-items:center;margin-top:6px';i.className='sw';i.style.background=m[dark()?2:1];r.append(i,`${m[0]} (${fmt(cnt[k])})`);return r}));paint()}}
-$('field').onchange=setField;$('rview').onclick=()=>range(true);$('rfull').onclick=()=>range(false);
+function setField(){const none=$('field').value==='-2';F=D.fields[+$('field').value]||null;$('scale').hidden=!F;$('maskkey').hidden=!!F||none;$('oprow').style.display=B&&!none?'block':'none';if(F){$('unit').textContent=F.unit;range(false)}else{$('maskkey').replaceChildren(...Object.keys(cnt).map(k=>{const r=document.createElement('div'),i=document.createElement('span'),m=MASK[k]||['Mask '+k,...MASK[1].slice(1)];r.className='chk';r.style.cssText='display:flex;gap:8px;align-items:center;margin-top:6px';i.className='sw';i.style.background=m[dark()?2:1];r.append(i,`${m[0]} (${fmt(cnt[k])})`);return r}));paint()}}
+$('field').onchange=setField;$('op').oninput=draw;$('bathy').hidden=!B;
+if(B){$('bname').textContent=B.file+` (${fmt(B.res,B.res<1?6:1)} ${U})`;$('bon').onchange=draw;$('bshade').onchange=bpaint;$('bview').onclick=()=>brange(true);$('bfull').onclick=()=>brange(false);
+ for(const k of['blo','bhi'])$(k).onchange=()=>{const a=parseFloat($('blo').value),b=parseFloat($('bhi').value);if(b>a){blo=a;bhi=b;bpaint()}else{$('blo').value=blo;$('bhi').value=bhi}};
+ const r=$('bramp').getContext('2d'),d=r.createImageData(256,1);BLUT.forEach((c,k)=>d.data.set([...c,255],k*4));r.putImageData(d,0,0);brange(false)}
+$('rview').onclick=()=>range(true);$('rfull').onclick=()=>range(false);
 for(const k of['lo','hi'])$(k).onchange=()=>{const a=parseFloat($('lo').value),b=parseFloat($('hi').value);if(b>a){lo=a;hi=b;paint()}else{$('lo').value=lo;$('hi').value=hi}};
 $('facesrow').hidden=!D.layers.some(L=>L.items.some(it=>it.faces));if($('facesrow').hidden)$('facesrow').style.display='none';
 for(const k of['mesh','outline','names','faces'])$(k).onchange=draw;
@@ -413,7 +496,7 @@ $('goto').onkeydown=e=>{if(e.key!=='Enter')return;const v=$('goto').value.trim()
 const info=[['Active cells',fmt(G.cells)],['Active cell faces (u, v)',fmt(G.uv)]];if(LV.length>1)LV.forEach(L=>info.push([`Cells of ${dx/L.f} ${U}`,fmt(L.n)]));if(!G.geo)info.push(['Active area',fmt(LV.reduce((t,L)=>t+L.n/L.f**2,0)*dx*dy/1e6)+' km²']);info.push(['Origin x0, y0',G.x0+', '+G.y0],['Rotation',G.rot+'°']);if(G.epsg)info.push(['EPSG',G.epsg]);table($('info'),info);
 $('theme').onclick=()=>{const t=dark()?'light':'dark';document.documentElement.dataset.theme=t;try{localStorage.setItem('sfincstools-theme',t)}catch(e){}lut();if(F)paint();else setField()};
 let first=true;new ResizeObserver(()=>{const r=$('stage').getBoundingClientRect(),old=fitS;W=r.width;H=r.height;dpr=window.devicePixelRatio||1;cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr);const was=Math.abs(s/old-1)<1e-6;calcFit();if(first||was){first=false;fit()}else draw()}).observe($('stage'));
-lut();$('field').value=D.fields.length?'0':'-1';setField();select(null);
+lut();$('field').value=B?'-2':D.fields.length?'0':'-1';setField();select(null);
 window.viewer={state:()=>({cx,cy,s,sel,lo,hi}),cellToScreen:(m,n,l=1)=>w2s(...c2w((m-.5)/2**(l-1),(n-.5)/2**(l-1)))};
 })().catch(e=>{document.getElementById('sub').textContent='The viewer could not start: '+e.message});
 </script></body></html>
@@ -424,6 +507,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description='Interactive viewer of the computational mesh of a SFINCS model (HTML page).')
     ap.add_argument('model', nargs='?', help='model folder or its .inp file (default: current folder, or the only model one folder down)')
     ap.add_argument('-o', '--out', metavar='FILE', help='output file (default: sfincs_mesh.html in the model folder)')
+    ap.add_argument('--bathy', metavar='FILE', help='bathymetry / elevation raster (GeoTIFF or other GDAL format, in the coordinates of the '
+                    'model) to draw under the mesh, at its own resolution')
     ap.add_argument('--no-open', action='store_true', help='do not open the browser')
     a = ap.parse_args(argv)
     inp = find_inp(a.model)
@@ -431,6 +516,10 @@ def main(argv=None):
     model = read_model(inp)
     g = model['grid']
     print(f"  {g['mmax']} x {g['nmax']} cells, {g['levels']} level(s), {g['cells']} active cells, {g['uv']} active u/v faces")
+    if a.bathy:
+        b = model['bathy'] = read_bathy(a.bathy, g)
+        print(f"  bathymetry: {b['file']}, {b['w']} x {b['h']} pixels of {b['res']:.4g}"
+              + (f' (averaged, to stay below {MAX_PIXELS // 10**6} million pixels)' if b['sampled'] else ''))
     for layer in model['layers']:
         for it in layer['items'] if 'faces' in layer['items'][0] else ():
             crest = [p[4] for p in it['faces'] if len(p) > 4]

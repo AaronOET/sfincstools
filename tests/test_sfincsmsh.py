@@ -121,3 +121,34 @@ def test_quadtree(tmp_path):
     faces = np.array(sfincsmsh.read_model(tmp_path / "qt")["layers"][0]["items"][0]["faces"])
     assert faces.shape == (2, 4) and np.allclose(np.hypot(*(faces[:, 2:] - faces[:, :2]).T), 5, atol=0.02)      # sides of the small cells
     assert d["cells"][0].tolist() == [0, 1, 1, 1, 1] and d["cells"][2].tolist() == [0, 2, 2, 3, 3]
+
+
+def write_raster(path, z, x0, y1, res, **kw):
+    rasterio = pytest.importorskip("rasterio")
+    with rasterio.open(path, "w", driver="GTiff", width=z.shape[1], height=z.shape[0], count=1, dtype="float32", nodata=-999,
+                       transform=rasterio.transform.from_origin(x0, y1, res, res), **kw) as ds:
+        ds.write(z.astype("f4"), 1)
+    return path
+
+
+def test_bathy(model, tmp_path, monkeypatch, capsys):
+    z = np.arange(100 * 100).reshape(100, 100) * 0.01 - 5                   # 1 m pixels, 980 .. 1080 x 1960 .. 2060
+    z[45, 30] = -999
+    f = write_raster(tmp_path / "dem.tif", z, 980, 2060, 1, crs="EPSG:3826")
+    b = sfincsmsh.read_bathy(f, sfincsmsh.read_model(model)["grid"])
+    assert (b["w"], b["h"], b["res"], b["sampled"]) == (42, 32, 1, False)   # the 40 x 30 m grid with a margin of 2%
+    assert b["t"] == [1, 0, -1, 0, -1, 31]                                  # relative to x0, y0; row 0 is the northern one
+    level = np.where(b["data"] == 65535, np.nan, b["low"] + b["data"] * b["step"])
+    assert np.isnan(level[45 - 29, 30 - 19]) and np.nanmax(abs(level - z[29:61, 19:61])) < 0.006
+    sfincsmsh.main([str(model), "--bathy", str(f), "--no-open"])
+    assert "42 x 32 pixels of 1" in capsys.readouterr().out
+    line = next(s for s in (model / "sfincs_mesh.html").read_text(encoding="utf-8").splitlines() if s.startswith("const D="))
+    packed = json.loads(line[len("const D="):-1])["bathy"]
+    assert (np.cumsum(unpack(packed["data"], "<u2").reshape(32, 42), axis=1) % 65536 == b["data"]).all()
+    monkeypatch.setattr(sfincsmsh, "MAX_PIXELS", 400)
+    b = sfincsmsh.read_bathy(f, sfincsmsh.read_model(model)["grid"])
+    assert b["sampled"] and b["w"] * b["h"] <= 400 and b["t"][0] * b["w"] == pytest.approx(42)
+    with pytest.raises(SystemExit, match="EPSG:32651"):
+        sfincsmsh.read_bathy(write_raster(tmp_path / "utm.tif", z, 980, 2060, 1, crs="EPSG:32651"), sfincsmsh.read_model(model)["grid"])
+    with pytest.raises(SystemExit, match="does not overlap"):
+        sfincsmsh.read_bathy(write_raster(tmp_path / "far.tif", z, 9000, 2060, 1), sfincsmsh.read_model(model)["grid"])

@@ -103,10 +103,11 @@ sfmfd 201707_Nesat_Haitang --aoi ROI/ROI02.shp --raster depth.tif --csv stats.cs
 ### `sfincsmsh` — view the computational mesh in the browser
 
 ```bash
-sfincsmsh [MODEL] [-o FILE.html] [--no-open]
+sfincsmsh [MODEL] [--bathy FILE.tif] [-o FILE.html] [--no-open]
 ```
 
 - `MODEL` – model folder or its `.inp` file (default: the current folder, or the only model one folder down)
+- `--bathy` – bathymetry / elevation raster (GeoTIFF, in the coordinates of the model) to draw under the mesh at its own resolution, with relief shading; point at the map for its level
 - `-o`, `--out` – output file (default: `sfincs_mesh.html` in the model folder)
 - `--no-open` – write the page without opening the browser
 

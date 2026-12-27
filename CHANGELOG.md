@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3
+
+- **sfincsmsh**: `--bathy FILE` draws a bathymetry raster under the mesh, at its own resolution, with relief shading and a colour range that can be fitted to the view. The cells then start without a fill ("No fill: show the bathymetry"); coloured cells can be made transparent. Pointing at the map gives the level of the raster, also outside the active cells. The levels are stored in the page (steps of 1 cm), which still works offline; a raster of more than 12 million pixels around the model is averaged. Python API: `read_bathy()`.
+
 ## 0.5.2
 
 - **sfincsmsh**: weirs and thin dams are also drawn on the cell faces that SFINCS puts them on (same rules as `sfincs_structures.f90`: faces between two cell centres crossed by the line, highest weir where they overlap, no weir where the crest is not above the bed of the face). Pointing at a face shows its crest level and discharge coefficient; a structure too short to see at the current zoom gets a diamond. The command prints the number of faces and the crest of every weir, and tells when one has no effect. "Structures on cell faces" switches them off.

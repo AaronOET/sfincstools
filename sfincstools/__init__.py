@@ -9,4 +9,4 @@ sfincstools - command-line tools for SFINCS models.
   sfincsmsh  view the computational mesh of a SFINCS model in the browser
   sfani      animate the flooding of a SFINCS run (GIF / MP4)
 """
-__version__ = "0.5.2"
+__version__ = "0.5.3"
